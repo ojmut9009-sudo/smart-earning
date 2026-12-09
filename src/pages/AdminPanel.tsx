@@ -20,6 +20,7 @@ import {
   AdClaim,
   AdItem,
   AdType,
+  DepositRequest,
   PlatformSettings,
   SupportTicket,
   TaskCategory,
@@ -31,7 +32,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBDT, formatDateBn, formatDateTimeBn, GENERATED_ASSETS } from '../lib/format';
-import { formatMemberAccount } from '../lib/authHelpers';
+import { formatMemberAccount, normalizeDigits } from '../lib/authHelpers';
 import { getAdTypeLabel, getTaskCategoryLabel, useLanguage } from '../lib/i18n';
 import { AD_DURATION_SECONDS, TASK_DURATION_SECONDS } from '../lib/rewards';
 
@@ -47,6 +48,7 @@ type AdminTab =
   | 'tasks'
   | 'ads'
   | 'history'
+  | 'deposits'
   | 'withdrawals'
   | 'members'
   | 'transactions'
@@ -69,6 +71,7 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
   const [members, setMembers] = useState<UserProfile[]>([]);
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
   const [adClaims, setAdClaims] = useState<AdClaim[]>([]);
+  const [deposits, setDeposits] = useState<DepositRequest[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -101,6 +104,9 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
   const [replyById, setReplyById] = useState<Record<string, string>>({});
 
   const [minWithdraw, setMinWithdraw] = useState(String(settings.minWithdraw));
+  const [minDeposit, setMinDeposit] = useState(String(settings.minDeposit ?? 20));
+  const [depositBkashNumber, setDepositBkashNumber] = useState(settings.depositBkashNumber ?? '');
+  const [depositNagadNumber, setDepositNagadNumber] = useState(settings.depositNagadNumber ?? '');
   const [referralPercent, setReferralPercent] = useState(String(settings.referralCommissionPercent ?? 20));
   const [bkashEnabled, setBkashEnabled] = useState(settings.bkashEnabled);
   const [nagadEnabled, setNagadEnabled] = useState(settings.nagadEnabled);
@@ -109,6 +115,9 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
 
   useEffect(() => {
     setMinWithdraw(String(settings.minWithdraw));
+    setMinDeposit(String(settings.minDeposit ?? 20));
+    setDepositBkashNumber(settings.depositBkashNumber ?? '');
+    setDepositNagadNumber(settings.depositNagadNumber ?? '');
     setReferralPercent(String(settings.referralCommissionPercent ?? 20));
     setBkashEnabled(settings.bkashEnabled);
     setNagadEnabled(settings.nagadEnabled);
@@ -119,10 +128,11 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
   const loadAdminCollections = async () => {
     setLoadingData(true);
     try {
-      const [mSnap, sSnap, cSnap, wSnap, tSnap, tkSnap] = await Promise.all([
+      const [mSnap, sSnap, cSnap, dSnap, wSnap, tSnap, tkSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'taskSubmissions'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'adClaims'), orderBy('createdAt', 'desc'), limit(200))),
+        getDocs(query(collection(db, 'deposits'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'withdrawals'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc'), limit(100))),
@@ -133,6 +143,9 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
         sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TaskSubmission, 'id'>) })),
       );
       setAdClaims(cSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdClaim, 'id'>) })));
+      setDeposits(
+        dSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DepositRequest, 'id'>) })),
+      );
       setWithdrawals(
         wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WithdrawalRequest, 'id'>) })),
       );
@@ -523,14 +536,73 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
     }
   };
 
+  const handleDepositAction = async (d: DepositRequest, decision: 'Approved' | 'Rejected') => {
+    setBannerMsg(null);
+    const note = (noteById[d.id] || '').trim().slice(0, 500);
+    setBusyId(d.id);
+    try {
+      const batch = writeBatch(db);
+      const depRef = doc(db, 'deposits', d.id);
+      batch.update(depRef, {
+        status: decision,
+        adminNote: note,
+        processedBy: adminUid,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (decision === 'Approved') {
+        const userRef = doc(db, 'users', d.userId);
+        batch.update(userRef, {
+          status: 'active',
+          balance: increment(d.amount),
+          updatedAt: serverTimestamp(),
+        });
+
+        const txRef = doc(collection(db, 'transactions'));
+        batch.set(txRef, {
+          userId: d.userId,
+          userName: d.userName,
+          type: 'deposit_approved',
+          title: `${d.method === 'bkash' ? 'বিকাশ' : 'নগদ'} ডিপোজিট অনুমোদিত (${d.transactionId})`.slice(0, 160),
+          amount: d.amount,
+          direction: 'credit',
+          referenceId: d.id,
+          status: 'completed',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      setBannerMsg(
+        decision === 'Approved'
+          ? tx(
+              `${d.userName}-এর ডিপোজিট অনুমোদিত হয়েছে এবং তার আইডি অ্যাক্টিভ করা হয়েছে।`,
+              `${d.userName}'s deposit has been approved and their account is now Active.`,
+            )
+          : tx('ডিপোজিট আবেদনটি বাতিল (Rejected) করা হয়েছে।', 'Deposit request rejected.'),
+      );
+      await loadAdminCollections();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `deposits/${d.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleToggleMemberStatus = async (m: UserProfile) => {
-    const next = m.status === 'active' ? 'suspended' : 'active';
+    const next = m.status === 'active' ? 'inactive' : 'active';
     setBusyId(m.uid);
+    setBannerMsg(null);
     try {
       await updateDoc(doc(db, 'users', m.uid), {
         status: next,
         updatedAt: serverTimestamp(),
       });
+      setBannerMsg(
+        next === 'active'
+          ? tx(`${m.displayName}-এর আইডি অ্যাক্টিভ করা হয়েছে।`, `${m.displayName} is now Active.`)
+          : tx(`${m.displayName}-এর আইডি আনঅ্যাক্টিভ করা হয়েছে।`, `${m.displayName} is now Inactive.`),
+      );
       await loadAdminCollections();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${m.uid}`);
@@ -560,12 +632,16 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
-    const minVal = Math.max(10, Number(minWithdraw) || 50);
+    const minVal = Math.max(10, Math.min(50000, Number(minWithdraw) || 50));
+    const minDepVal = Math.max(1, Math.min(50000, Number(minDeposit) || 20));
     const refPct = Math.max(0, Math.min(50, Number(referralPercent) || 20));
     setBusyId('save-settings');
     try {
       await setDoc(doc(db, 'settings', 'platform'), {
         minWithdraw: minVal,
+        minDeposit: minDepVal,
+        depositBkashNumber: normalizeDigits(depositBkashNumber).trim().slice(0, 20),
+        depositNagadNumber: normalizeDigits(depositNagadNumber).trim().slice(0, 20),
         referralCommissionPercent: refPct,
         bkashEnabled,
         nagadEnabled,
@@ -581,6 +657,7 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
     }
   };
 
+  const pendingDeposits = deposits.filter((d) => d.status === 'Pending');
   const pendingWithdrawals = withdrawals.filter((w) => w.status === 'Pending' || w.status === 'Processing');
   const totalMemberBalance = members.reduce((sum, m) => sum + (m.balance || 0), 0);
 
@@ -618,6 +695,7 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
             ['tasks', `${tx('টাস্ক', 'Tasks')} (${tasks.length})`],
             ['ads', `${tx('বিজ্ঞাপন', 'Ads')} (${ads.length})`],
             ['history', `${tx('কাজ ও অ্যাড হিস্ট্রি', 'Task & Ad Logs')} (${submissions.length + adClaims.length})`],
+            ['deposits', `${tx('ডিপোজিট', 'Deposits')} (${pendingDeposits.length})`],
             ['withdrawals', `${tx('উত্তোলন', 'Withdrawals')} (${pendingWithdrawals.length})`],
             ['members', `${tx('মেম্বার', 'Members')} (${members.length})`],
             ['transactions', `${tx('লেনদেন', 'Transactions')} (${transactions.length})`],
@@ -642,7 +720,7 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
 
       {/* Overview */}
       {tab === 'overview' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-1">
             <div className="text-xs text-slate-500">{tx('মোট মেম্বার', 'Total Members')}</div>
             <div className="font-mono-num text-2xl font-bold text-slate-900">{members.length}</div>
@@ -661,6 +739,14 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
             </div>
             <div className="font-mono-num text-2xl font-bold text-[#064E3B]">
               {submissions.length + adClaims.length}
+            </div>
+          </div>
+          <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-1">
+            <div className="text-xs text-slate-500">
+              {tx('অপেক্ষমাণ ডিপোজিট', 'Pending Deposits')}
+            </div>
+            <div className="font-mono-num text-2xl font-bold text-amber-600">
+              {pendingDeposits.length}
             </div>
           </div>
           <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-1">
@@ -1169,6 +1255,97 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
         </div>
       ) : null}
 
+      {/* Deposits Management */}
+      {tab === 'deposits' ? (
+        <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 text-sm font-bold text-slate-900">
+            {tx('ডিপোজিট ও আইডি অ্যাক্টিভেশন আবেদনসমূহ', 'Deposit & ID Activation Requests')}
+          </div>
+          {deposits.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              {tx('কোনো ডিপোজিট আবেদন নেই।', 'No deposit requests yet.')}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200">
+              {deposits.map((d) => (
+                <div key={d.id} className="p-5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-bold text-slate-900">
+                        {d.userName}{' '}
+                        <span className="font-mono-num text-xs text-[#064E3B]">({d.memberCode})</span>
+                      </div>
+                      <div className="text-xs text-slate-700">
+                        {d.method === 'bkash' ? tx('বিকাশ', 'bKash') : tx('নগদ', 'Nagad')} ·{' '}
+                        {tx('প্রেরক নম্বর', 'Sender')}:{' '}
+                        <span className="font-mono-num font-semibold">{d.senderNumber}</span> · TrxID:{' '}
+                        <span className="font-mono-num font-bold text-[#064E3B]">{d.transactionId}</span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {formatMemberAccount(d.userEmail)} · {formatDateTimeBn(d.createdAt, lang)}
+                      </div>
+                      {d.adminNote ? (
+                        <div className="text-xs text-slate-600">
+                          {tx('নোট', 'Note')}: {d.adminNote}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono-num text-lg font-bold text-[#064E3B]">
+                        {formatBDT(d.amount)}
+                      </div>
+                      <div
+                        className={`text-xs font-bold ${
+                          d.status === 'Approved'
+                            ? 'text-emerald-700'
+                            : d.status === 'Rejected'
+                              ? 'text-red-600'
+                              : 'text-amber-600'
+                        }`}
+                      >
+                        {d.status === 'Approved'
+                          ? tx('অনুমোদিত (অ্যাক্টিভ)', 'Approved')
+                          : d.status === 'Rejected'
+                            ? tx('বাতিল', 'Rejected')
+                            : tx('অপেক্ষমাণ', 'Pending')}
+                      </div>
+                    </div>
+                  </div>
+
+                  {d.status === 'Pending' ? (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder={tx('নোট (ঐচ্ছিক)', 'Admin note (optional)')}
+                        value={noteById[d.id] || ''}
+                        onChange={(e) => setNoteById((p) => ({ ...p, [d.id]: e.target.value }))}
+                        className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === d.id}
+                        onClick={() => void handleDepositAction(d, 'Approved')}
+                        className="min-h-[40px] px-4 py-1.5 rounded-lg bg-[#064E3B] hover:bg-[#065F46] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {tx('অ্যাপ্রুভ ও অ্যাক্টিভ করুন', 'Approve & Activate')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === d.id}
+                        onClick={() => void handleDepositAction(d, 'Rejected')}
+                        className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {tx('বাতিল', 'Reject')}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {/* Withdrawals Management */}
       {tab === 'withdrawals' ? (
         <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
@@ -1415,6 +1592,48 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
               />
             </div>
             <div className="space-y-1.5">
+              <label htmlFor="adm-mindep" className="block text-xs text-slate-700 font-medium">
+                {tx('সর্বনিম্ন ডিপোজিট (টাকা)', 'Minimum Deposit Amount (BDT)')}
+              </label>
+              <input
+                id="adm-mindep"
+                type="number"
+                min={1}
+                max={50000}
+                value={minDeposit}
+                onChange={(e) => setMinDeposit(e.target.value)}
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="adm-bkash-dep" className="block text-xs text-slate-700 font-medium">
+                {tx('বিকাশ ডিপোজিট নম্বর (Send Money)', 'bKash Deposit Number (Send Money)')}
+              </label>
+              <input
+                id="adm-bkash-dep"
+                type="tel"
+                maxLength={20}
+                value={depositBkashNumber}
+                onChange={(e) => setDepositBkashNumber(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="adm-nagad-dep" className="block text-xs text-slate-700 font-medium">
+                {tx('নগদ ডিপোজিট নম্বর (Send Money)', 'Nagad Deposit Number (Send Money)')}
+              </label>
+              <input
+                id="adm-nagad-dep"
+                type="tel"
+                maxLength={20}
+                value={depositNagadNumber}
+                onChange={(e) => setDepositNagadNumber(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="adm-refpct" className="block text-xs text-slate-700 font-medium">
                 {tx('রেফার কমিশন হার (%)', 'Referral Commission Rate (%)')}
               </label>

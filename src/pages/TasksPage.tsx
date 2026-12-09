@@ -46,8 +46,8 @@ export function TasksPage({
     if (profile.status !== 'active') {
       setErrorMsg(
         tx(
-          'আপনার আইডি বর্তমানে আনঅ্যাক্টিভ রয়েছে।',
-          'Your account is currently inactive.',
+          'আপনার আইডি বর্তমানে আনঅ্যাক্টিভ রয়েছে। প্রোফাইল → ডিপোজিট অপশন থেকে ডিপোজিট করে আইডি অ্যাক্টিভ করুন।',
+          'Your account is currently inactive. Please deposit from Profile → Deposit to activate your ID.',
         ),
       );
       return;
@@ -88,6 +88,15 @@ export function TasksPage({
       <div className="border-b border-slate-200 pb-4">
         <h1 className="text-2xl md:text-3xl font-bold text-slate-900">Task</h1>
       </div>
+
+      {profile.status !== 'active' ? (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-medium text-amber-900">
+          {tx(
+            `আপনার আইডি বর্তমানে আনঅ্যাক্টিভ রয়েছে। কাজ শুরু করতে Profile → ডিপোজিট থেকে কমপক্ষে ${formatBDT(settings.minDeposit ?? 20)} ডিপোজিট করুন।`,
+            `Your ID is currently inactive. Deposit at least ${formatBDT(settings.minDeposit ?? 20)} in Profile → Deposit to start tasks.`,
+          )}
+        </div>
+      ) : null}
 
       {feedbackMsg ? (
         <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-[#064E3B]">

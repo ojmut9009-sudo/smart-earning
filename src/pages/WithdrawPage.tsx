@@ -31,8 +31,8 @@ export function WithdrawPage({ profile, withdrawals, settings }: WithdrawPagePro
     if (profile.status !== 'active') {
       setErrorMsg(
         tx(
-          'আপনার অ্যাকাউন্টটি বর্তমানে স্থগিত রয়েছে। সাপোর্টে যোগাযোগ করুন।',
-          'Your account is currently suspended. Please contact support.',
+          'আপনার আইডি বর্তমানে আনঅ্যাক্টিভ রয়েছে। প্রোফাইল থেকে ডিপোজিট করে আইডি অ্যাক্টিভ করুন।',
+          'Your account is currently inactive. Deposit from Profile to activate your ID.',
         ),
       );
       return;
@@ -145,6 +145,15 @@ export function WithdrawPage({ profile, withdrawals, settings }: WithdrawPagePro
           )}
         </p>
       </div>
+
+      {profile.status !== 'active' ? (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-medium text-amber-900">
+          {tx(
+            `আপনার আইডি এখনো আনঅ্যাক্টিভ রয়েছে। উত্তোলন করতে Profile → ডিপোজিট থেকে কমপক্ষে ${formatBDT(settings.minDeposit ?? 20)} ডিপোজিট করে আইডি অ্যাক্টিভ করুন।`,
+            `Your ID is inactive. Deposit at least ${formatBDT(settings.minDeposit ?? 20)} in Profile → Deposit to activate withdrawals.`,
+          )}
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Request Form */}

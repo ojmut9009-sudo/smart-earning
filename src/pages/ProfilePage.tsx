@@ -1,9 +1,11 @@
 import { FormEvent, useState } from 'react';
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { Check, Copy, LogOut, ShieldCheck } from 'lucide-react';
 import {
   AdClaim,
+  DepositRequest,
   NavTab,
+  PlatformSettings,
   SupportTicket,
   TaskSubmission,
   UserProfile,
@@ -11,7 +13,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBDT, formatDateBn, formatDateTimeBn } from '../lib/format';
-import { formatMemberAccount } from '../lib/authHelpers';
+import { formatMemberAccount, normalizeDigits } from '../lib/authHelpers';
 import { useLanguage } from '../lib/i18n';
 
 interface ProfilePageProps {
@@ -19,24 +21,38 @@ interface ProfilePageProps {
   isAdmin: boolean;
   submissions: TaskSubmission[];
   adClaims: AdClaim[];
+  deposits: DepositRequest[];
   tickets: SupportTicket[];
+  settings: PlatformSettings;
   onNavigate: (tab: NavTab) => void;
   onLogout: () => Promise<void>;
 }
 
-type ProfileSection = 'earnings' | 'support' | 'settings';
+type ProfileSection = 'earnings' | 'deposit' | 'support' | 'settings';
 
 export function ProfilePage({
   profile,
   isAdmin,
   submissions,
   adClaims,
+  deposits,
   tickets,
+  settings,
   onNavigate,
   onLogout,
 }: ProfilePageProps) {
   const { lang, setLang, tx } = useLanguage();
   const [section, setSection] = useState<ProfileSection>('earnings');
+
+  const minDeposit = settings.minDeposit ?? 20;
+  const [depMethod, setDepMethod] = useState<WithdrawalMethod>('bkash');
+  const [depSender, setDepSender] = useState(profile.phone || '');
+  const [depTrxId, setDepTrxId] = useState('');
+  const [depAmount, setDepAmount] = useState(String(minDeposit));
+  const [sendingDeposit, setSendingDeposit] = useState(false);
+  const [depositErr, setDepositErr] = useState<string | null>(null);
+  const [depositMsg, setDepositMsg] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [phone, setPhone] = useState(profile.phone);
@@ -145,6 +161,90 @@ export function ProfilePage({
     }
   };
 
+  const handleCopyNumber = async (key: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleSubmitDeposit = async (e: FormEvent) => {
+    e.preventDefault();
+    setDepositErr(null);
+    setDepositMsg(null);
+
+    const cleanSender = normalizeDigits(depSender).trim();
+    const cleanTrx = depTrxId.trim().slice(0, 60);
+    const parsedAmount = Number(normalizeDigits(depAmount).trim());
+
+    if (!/^01[3-9][0-9]{8}$/.test(cleanSender)) {
+      setDepositErr(
+        tx(
+          'সঠিক ১১ সংখ্যার বিকাশ/নগদ প্রেরক নম্বর দিন (যেমন: 017XXXXXXXX)।',
+          'Enter a valid 11-digit sender mobile number (e.g. 017XXXXXXXX).',
+        ),
+      );
+      return;
+    }
+    if (cleanTrx.length < 4) {
+      setDepositErr(
+        tx(
+          'সঠিক ট্রানজেকশন আইডি (TrxID) লিখুন (কমপক্ষে ৪ অক্ষর)।',
+          'Please enter a valid Transaction ID (at least 4 characters).',
+        ),
+      );
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount < minDeposit) {
+      setDepositErr(
+        tx(
+          `সর্বনিম্ন ডিপোজিটের পরিমাণ ${formatBDT(minDeposit)}।`,
+          `Minimum deposit amount is ${formatBDT(minDeposit)}.`,
+        ),
+      );
+      return;
+    }
+    if (parsedAmount > 100000) {
+      setDepositErr(tx('সর্বোচ্চ ১,০০,০০০ টাকা ডিপোজিট করা যাবে।', 'Maximum deposit is ৳100,000.'));
+      return;
+    }
+
+    setSendingDeposit(true);
+    try {
+      await addDoc(collection(db, 'deposits'), {
+        userId: profile.uid,
+        userName: profile.displayName,
+        userEmail: profile.email,
+        memberCode: profile.memberCode,
+        method: depMethod,
+        senderNumber: cleanSender,
+        transactionId: cleanTrx,
+        amount: Math.round(parsedAmount * 100) / 100,
+        status: 'Pending',
+        adminNote: '',
+        processedBy: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setDepTrxId('');
+      setDepAmount(String(minDeposit));
+      setDepositMsg(
+        tx(
+          'আপনার ডিপোজিট আবেদন পাঠানো হয়েছে। অ্যাডমিন যাচাই করে অনুমোদন করলেই আপনার আইডি অ্যাক্টিভ হয়ে যাবে।',
+          'Your deposit request has been submitted. Once verified by Admin, your account will be activated.',
+        ),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'deposits');
+    } finally {
+      setSendingDeposit(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Member Identity Card */}
@@ -215,6 +315,30 @@ export function ProfilePage({
         </div>
       </section>
 
+      {/* Inactive Activation Banner */}
+      {profile.status !== 'active' ? (
+        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-sm font-bold text-amber-900">
+              {tx('আপনার আইডি এখনো আনঅ্যাক্টিভ রয়েছে', 'Your account is currently Inactive')}
+            </div>
+            <p className="text-xs text-amber-800 leading-relaxed">
+              {tx(
+                `বিকাশ বা নগদে সর্বনিম্ন ${formatBDT(minDeposit)} ডিপোজিট করলে অ্যাডমিন যাচাই করে আপনার আইডি অ্যাক্টিভ করে দেবেন।`,
+                `Deposit at least ${formatBDT(minDeposit)} via bKash or Nagad so Admin can verify and activate your account.`,
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSection('deposit')}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#064E3B] hover:bg-[#065F46] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {tx('ডিপোজিট করে অ্যাক্টিভ করুন', 'Deposit to Activate')}
+          </button>
+        </div>
+      ) : null}
+
       {/* Admin Panel Shortcut (Strictly visible to verified Admin only) */}
       {isAdmin ? (
         <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -237,14 +361,15 @@ export function ProfilePage({
         </div>
       ) : null}
 
-      {/* Strictly 4 Profile Controls: My Earnings, Support, Settings, Logout */}
+      {/* Profile Section Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
         <div className="flex flex-wrap gap-2">
           {(
             [
-              ['earnings', 'My Earnings'],
-              ['support', 'Support'],
-              ['settings', 'Settings'],
+              ['earnings', tx('My Earnings', 'My Earnings')],
+              ['deposit', tx('ডিপোজিট', 'Deposit')],
+              ['support', tx('Support', 'Support')],
+              ['settings', tx('Settings', 'Settings')],
             ] as [ProfileSection, string][]
           ).map(([id, label]) => (
             <button
@@ -366,6 +491,258 @@ export function ProfilePage({
                           : a.status === 'rejected'
                             ? 'Rejected'
                             : 'Pending'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      {section === 'deposit' ? (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSubmitDeposit}
+            className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-6 space-y-4"
+          >
+            <div className="space-y-1 border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-slate-900">
+                {tx('ডিপোজিট করুন (বিকাশ / নগদ)', 'Deposit Funds (bKash / Nagad)')}
+              </h2>
+              <p className="text-xs text-slate-600">
+                {tx(
+                  `সর্বনিম্ন ডিপোজিট ${formatBDT(minDeposit)}। টাকা পাঠানোর পর নিচের ফর্ম পূরণ করুন।`,
+                  `Minimum deposit is ${formatBDT(minDeposit)}. Send money first, then submit the form below.`,
+                )}
+              </p>
+            </div>
+
+            {/* Admin Deposit Numbers */}
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-xs">
+              <div className="font-semibold text-[#064E3B]">
+                {tx('টাকা পাঠানোর নম্বর (Send Money)', 'Official Deposit Numbers')}
+              </div>
+              {settings.depositBkashNumber ? (
+                <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <div>
+                    <span className="text-slate-500">{tx('বিকাশ:', 'bKash:')}</span>{' '}
+                    <span className="font-mono-num font-bold text-slate-900">
+                      {settings.depositBkashNumber}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyNumber('bkash', settings.depositBkashNumber || '')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-[#064E3B] font-semibold cursor-pointer"
+                  >
+                    {copiedKey === 'bkash' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{tx('কপি', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{tx('কপি', 'Copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ) : null}
+              {settings.depositNagadNumber ? (
+                <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <div>
+                    <span className="text-slate-500">{tx('নগদ:', 'Nagad:')}</span>{' '}
+                    <span className="font-mono-num font-bold text-slate-900">
+                      {settings.depositNagadNumber}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyNumber('nagad', settings.depositNagadNumber || '')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-[#064E3B] font-semibold cursor-pointer"
+                  >
+                    {copiedKey === 'nagad' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{tx('কপি', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{tx('কপি', 'Copy')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ) : null}
+              {!settings.depositBkashNumber && !settings.depositNagadNumber ? (
+                <p className="text-slate-600">
+                  {tx(
+                    'অ্যাডমিন এখনো ডিপোজিট নম্বর সেট করেননি। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।',
+                    'Deposit numbers have not been configured yet. Please contact support.',
+                  )}
+                </p>
+              ) : null}
+            </div>
+
+            {depositErr ? (
+              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+                {depositErr}
+              </div>
+            ) : null}
+            {depositMsg ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-[#064E3B]">
+                {depositMsg}
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-slate-800">
+                {tx('পেমেন্ট মাধ্যম', 'Payment Method')}
+              </span>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setDepMethod('bkash')}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
+                    depMethod === 'bkash'
+                      ? 'bg-[#064E3B] border-[#064E3B] text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:border-[#064E3B]'
+                  }`}
+                >
+                  {tx('বিকাশ (bKash)', 'bKash')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDepMethod('nagad')}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold border transition-colors cursor-pointer ${
+                    depMethod === 'nagad'
+                      ? 'bg-[#064E3B] border-[#064E3B] text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:border-[#064E3B]'
+                  }`}
+                >
+                  {tx('নগদ (Nagad)', 'Nagad')}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="dep-amount" className="block text-xs text-slate-700 font-medium">
+                {tx(`টাকার পরিমাণ (সর্বনিম্ন ${minDeposit} টাকা)`, `Amount (Min ৳${minDeposit})`)}
+              </label>
+              <input
+                id="dep-amount"
+                type="number"
+                required
+                min={minDeposit}
+                max={100000}
+                step="1"
+                value={depAmount}
+                onChange={(e) => setDepAmount(e.target.value)}
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="dep-sender" className="block text-xs text-slate-700 font-medium">
+                {tx('যে নম্বর থেকে টাকা পাঠিয়েছেন', 'Sender Mobile Number')}
+              </label>
+              <input
+                id="dep-sender"
+                type="tel"
+                required
+                maxLength={11}
+                value={depSender}
+                onChange={(e) => setDepSender(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="dep-trx" className="block text-xs text-slate-700 font-medium">
+                {tx('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')}
+              </label>
+              <input
+                id="dep-trx"
+                type="text"
+                required
+                minLength={4}
+                maxLength={60}
+                value={depTrxId}
+                onChange={(e) => setDepTrxId(e.target.value)}
+                placeholder={tx('যেমন: 9A7B2C4D5E', 'e.g. 9A7B2C4D5E')}
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 font-mono-num"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={sendingDeposit}
+              className="w-full min-h-[46px] rounded-xl bg-[#064E3B] hover:bg-[#065F46] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            >
+              {sendingDeposit
+                ? tx('জমা হচ্ছে...', 'Submitting...')
+                : tx('ডিপোজিট সাবমিট করুন', 'Submit Deposit')}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-sm font-bold text-slate-900">
+                {tx('আপনার ডিপোজিটের তালিকা', 'Your Deposit History')}
+              </span>
+              <span className="font-mono-num text-xs font-semibold text-[#064E3B]">
+                {deposits.length}
+              </span>
+            </div>
+            {deposits.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                {tx('এখনো কোনো ডিপোজিট আবেদন করা হয়নি।', 'No deposits submitted yet.')}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {deposits.map((d) => (
+                  <div
+                    key={d.id}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold text-slate-900">
+                        {d.method === 'bkash' ? tx('বিকাশ', 'bKash') : tx('নগদ', 'Nagad')} ·{' '}
+                        <span className="font-mono-num text-[#064E3B]">{d.senderNumber}</span>
+                      </div>
+                      <div className="text-slate-600 font-mono-num">
+                        TrxID: {d.transactionId}
+                      </div>
+                      <div className="text-slate-500">{formatDateTimeBn(d.createdAt, lang)}</div>
+                      {d.adminNote ? (
+                        <div className="text-slate-700">
+                          {tx('নোট:', 'Note:')} {d.adminNote}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="sm:text-right shrink-0 space-y-1">
+                      <div className="font-mono-num text-base font-bold text-slate-900">
+                        {formatBDT(d.amount)}
+                      </div>
+                      <div
+                        className={`font-bold ${
+                          d.status === 'Approved'
+                            ? 'text-emerald-700'
+                            : d.status === 'Rejected'
+                              ? 'text-red-600'
+                              : 'text-amber-600'
+                        }`}
+                      >
+                        {d.status === 'Approved'
+                          ? tx('অ্যাক্টিভ / অনুমোদিত', 'Approved')
+                          : d.status === 'Rejected'
+                            ? tx('বাতিল', 'Rejected')
+                            : tx('অপেক্ষমাণ', 'Pending')}
                       </div>
                     </div>
                   </div>

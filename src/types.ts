@@ -39,7 +39,7 @@ export interface UserProfile {
   totalWithdrawn: number;
   completedTasksCount: number;
   hasActiveWithdrawal: boolean;
-  status: 'active' | 'suspended';
+  status: 'active' | 'inactive' | 'suspended';
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -143,6 +143,25 @@ export interface WithdrawalRequest {
   updatedAt: Timestamp | null;
 }
 
+export type DepositStatus = 'Pending' | 'Approved' | 'Rejected';
+
+export interface DepositRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  memberCode: string;
+  method: WithdrawalMethod;
+  senderNumber: string;
+  transactionId: string;
+  amount: number;
+  status: DepositStatus;
+  adminNote: string;
+  processedBy: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
 export interface TransactionItem {
   id: string;
   userId: string;
@@ -153,6 +172,7 @@ export interface TransactionItem {
     | 'referral_commission'
     | 'signup_bonus'
     | 'referral_signup_bonus'
+    | 'deposit_approved'
     | 'withdrawal_paid';
   title: string;
   amount: number;
@@ -177,6 +197,9 @@ export interface SupportTicket {
 
 export interface PlatformSettings {
   minWithdraw: number;
+  minDeposit?: number;
+  depositBkashNumber?: string;
+  depositNagadNumber?: string;
   referralCommissionPercent: number;
   bkashEnabled: boolean;
   nagadEnabled: boolean;

@@ -79,7 +79,7 @@ service cloud.firestore {
       && data.totalWithdrawn is number && data.totalWithdrawn >= 0
       && data.completedTasksCount is int && data.completedTasksCount >= 0
       && data.hasActiveWithdrawal is bool
-      && data.status in ['active', 'suspended']
+      && data.status in ['active', 'inactive', 'suspended']
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -253,6 +253,31 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidDeposit(data) {
+      return data.keys().hasAll([
+        'userId', 'userName', 'userEmail', 'memberCode', 'method',
+        'senderNumber', 'transactionId', 'amount', 'status', 'adminNote',
+        'processedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userName', 'userEmail', 'memberCode', 'method',
+        'senderNumber', 'transactionId', 'amount', 'status', 'adminNote',
+        'processedBy', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+      && data.memberCode is string && data.memberCode.size() >= 4 && data.memberCode.size() <= 32
+      && data.method in ['bkash', 'nagad']
+      && data.senderNumber is string && data.senderNumber.size() == 11 && data.senderNumber.matches('^01[3-9][0-9]{8}$')
+      && data.transactionId is string && data.transactionId.size() >= 4 && data.transactionId.size() <= 60
+      && data.amount is number && data.amount >= 1 && data.amount <= 100000
+      && data.status in ['Pending', 'Approved', 'Rejected']
+      && data.adminNote is string && data.adminNote.size() <= 500
+      && data.processedBy is string && data.processedBy.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidTransaction(data) {
       return data.keys().hasAll([
         'userId', 'userName', 'type', 'title', 'amount',
@@ -263,7 +288,7 @@ service cloud.firestore {
       ])
       && isValidId(data.userId)
       && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
-      && data.type in ['task_reward', 'ad_reward', 'referral_commission', 'signup_bonus', 'referral_signup_bonus', 'withdrawal_paid']
+      && data.type in ['task_reward', 'ad_reward', 'referral_commission', 'signup_bonus', 'referral_signup_bonus', 'deposit_approved', 'withdrawal_paid']
       && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
       && data.amount is number && data.amount > 0
       && data.direction in ['credit', 'debit']
@@ -296,10 +321,14 @@ service cloud.firestore {
         'minWithdraw', 'referralCommissionPercent', 'bkashEnabled', 'nagadEnabled',
         'announcement', 'supportEmail', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'minWithdraw', 'referralCommissionPercent', 'bkashEnabled', 'nagadEnabled',
+        'minWithdraw', 'minDeposit', 'depositBkashNumber', 'depositNagadNumber',
+        'referralCommissionPercent', 'bkashEnabled', 'nagadEnabled',
         'announcement', 'supportEmail', 'updatedAt'
       ])
       && data.minWithdraw is number && data.minWithdraw >= 10 && data.minWithdraw <= 50000
+      && (!('minDeposit' in data) || (data.minDeposit is number && data.minDeposit >= 1 && data.minDeposit <= 50000))
+      && (!('depositBkashNumber' in data) || (data.depositBkashNumber is string && data.depositBkashNumber.size() <= 20))
+      && (!('depositNagadNumber' in data) || (data.depositNagadNumber is string && data.depositNagadNumber.size() <= 20))
       && data.referralCommissionPercent is number && data.referralCommissionPercent >= 0 && data.referralCommissionPercent <= 50
       && data.bkashEnabled is bool
       && data.nagadEnabled is bool
@@ -337,7 +366,7 @@ service cloud.firestore {
         && incoming().totalWithdrawn == 0
         && incoming().completedTasksCount == 0
         && incoming().hasActiveWithdrawal == false
-        && incoming().status == 'active'
+        && incoming().status == 'inactive'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && !exists(/databases/$(database)/documents/transactions/$('tx_signup_' + userId))
@@ -651,6 +680,42 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'paymentReference', 'adminNote', 'processedBy', 'updatedAt'
+        ]);
+    }
+
+    match /deposits/{depositId} {
+      allow get: if isVerifiedUser() && isValidId(depositId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'Pending'
+        && incoming().adminNote == ''
+        && incoming().processedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          !exists(/databases/$(database)/documents/settings/platform) ||
+          !('minDeposit' in get(/databases/$(database)/documents/settings/platform).data)
+            ? incoming().amount >= 20
+            : incoming().amount >= get(/databases/$(database)/documents/settings/platform).data.minDeposit
+        );
+      allow update: if isAdmin()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && existing().status == 'Pending'
+        && incoming().status in ['Approved', 'Rejected']
+        && incoming().userId == existing().userId
+        && incoming().amount == existing().amount
+        && incoming().method == existing().method
+        && incoming().senderNumber == existing().senderNumber
+        && incoming().transactionId == existing().transactionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'processedBy', 'updatedAt'
         ]);
     }
 

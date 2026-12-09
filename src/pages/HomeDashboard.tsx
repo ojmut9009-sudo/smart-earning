@@ -22,6 +22,30 @@ export function HomeDashboard({
 
   return (
     <div className="space-y-6">
+      {/* Inactive Account Notice */}
+      {profile.status !== 'active' ? (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="space-y-0.5">
+            <div className="font-bold text-amber-950">
+              {tx('আপনার আইডি এখনো আনঅ্যাক্টিভ রয়েছে', 'Your ID is currently Inactive')}
+            </div>
+            <p className="leading-relaxed">
+              {tx(
+                `কাজ, বিজ্ঞাপন ও টাকা উত্তোলন চালু করতে প্রোফাইল থেকে কমপক্ষে ${formatBDT(settings.minDeposit ?? 20)} ডিপোজিট করুন। অ্যাডমিন অনুমোদন করলেই আইডি অ্যাক্টিভ হয়ে যাবে।`,
+                `Deposit at least ${formatBDT(settings.minDeposit ?? 20)} from your Profile to activate tasks, ads, and withdrawals.`,
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('profile')}
+            className="min-h-[38px] px-4 py-2 rounded-lg bg-[#064E3B] hover:bg-[#065F46] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {tx('প্রোফাইল থেকে ডিপোজিট করুন', 'Deposit in Profile')}
+          </button>
+        </div>
+      ) : null}
+
       {/* Platform Announcement */}
       {settings.announcement ? (
         <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-start gap-3 text-sm text-[#064E3B]">

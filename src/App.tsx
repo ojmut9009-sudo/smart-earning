@@ -31,6 +31,7 @@ import {
 import {
   AdClaim,
   AdItem,
+  DepositRequest,
   NavTab,
   PlatformSettings,
   ReferralRecord,
@@ -57,6 +58,9 @@ import { isSyntheticMemberEmail, parseMemberCredential } from './lib/authHelpers
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   minWithdraw: 50,
+  minDeposit: 20,
+  depositBkashNumber: '',
+  depositNagadNumber: '',
   referralCommissionPercent: 20,
   bkashEnabled: true,
   nagadEnabled: true,
@@ -106,6 +110,7 @@ function SmartEarningApp() {
   const [submissions, setSubmissions] = useState<TaskSubmission[]>([]);
   const [adClaims, setAdClaims] = useState<AdClaim[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
+  const [deposits, setDeposits] = useState<DepositRequest[]>([]);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -219,6 +224,18 @@ function SmartEarningApp() {
       (error) => handleFirestoreError(error, OperationType.LIST, 'withdrawals'),
     );
 
+    const unsubDeposits = onSnapshot(
+      query(collection(db, 'deposits'), where('userId', '==', uid), limit(50)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DepositRequest, 'id'>),
+        }));
+        setDeposits(sortByCreatedDesc(list));
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'deposits'),
+    );
+
     const unsubTransactions = onSnapshot(
       query(collection(db, 'transactions'), where('userId', '==', uid), limit(50)),
       (snap) => {
@@ -297,6 +314,7 @@ function SmartEarningApp() {
       unsubSubs();
       unsubClaims();
       unsubWithdrawals();
+      unsubDeposits();
       unsubTransactions();
       unsubReferrals();
       unsubTickets();
@@ -397,7 +415,7 @@ function SmartEarningApp() {
       totalWithdrawn: 0,
       completedTasksCount: 0,
       hasActiveWithdrawal: false,
-      status: 'active',
+      status: 'inactive',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -727,7 +745,9 @@ function SmartEarningApp() {
             isAdmin={isAdmin}
             submissions={submissions}
             adClaims={adClaims}
+            deposits={deposits}
             tickets={tickets}
+            settings={settings}
             onNavigate={handleNavigate}
             onLogout={handleLogout}
           />
