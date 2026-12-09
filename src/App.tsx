@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -34,7 +42,7 @@ import {
   WithdrawalRequest,
 } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, PasswordSignUpPayload } from './components/AuthGate';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
 import { HomeDashboard } from './pages/HomeDashboard';
@@ -45,6 +53,7 @@ import { InvitePage } from './pages/InvitePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { AdminPanel } from './pages/AdminPanel';
 import { LanguageProvider, useLanguage } from './lib/i18n';
+import { isSyntheticMemberEmail, parseMemberCredential } from './lib/authHelpers';
 
 const DEFAULT_SETTINGS: PlatformSettings = {
   minWithdraw: 50,
@@ -301,22 +310,246 @@ function SmartEarningApp() {
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
       const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
         setAuthError(
           tx(
             'লগইন উইন্ডো বন্ধ করা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
             'Sign-in popup was closed. Please try again.',
           ),
         );
+      } else if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          tx(
+            `এই ডোমেইনটি (${host}) Firebase Authorized Domains-এ যুক্ত করা নেই। Firebase Console থেকে ডোমেইনটি যুক্ত করুন।`,
+            `This domain (${host}) is not authorized in Firebase Authentication. Add it under Authorized Domains in Firebase Console.`,
+          ),
+        );
+      } else if (
+        code === 'auth/popup-blocked' ||
+        msg.includes('popup-blocked') ||
+        msg.includes('disallowed_useragent')
+      ) {
+        setAuthError(
+          tx(
+            'ব্রাউজার পপআপ ব্লক করেছে। অনুগ্রহ করে ওয়েবসাইটটি Google Chrome ব্রাউজারে ওপেন করে আবার চেষ্টা করুন।',
+            'Browser blocked the sign-in popup. Please open this site in Google Chrome and try again.',
+          ),
+        );
       } else {
         setAuthError(
           tx(
-            'লগইন করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
-            'Unable to sign in. Please try again.',
+            'লগইন করতে সমস্যা হয়েছে। অনুগ্রহ করে Google Chrome ব্রাউজারে ওপেন করে আবার চেষ্টা করুন।',
+            'Unable to sign in. Please open in Google Chrome and try again.',
           ),
         );
       }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const createMemberAccountRecords = async (
+    user: User,
+    displayName: string,
+    phone: string,
+    referralCode: string,
+  ) => {
+    if (!user.email) return;
+
+    const memberCode = `SE-${user.uid.slice(0, 6).toUpperCase()}`;
+    const cleanRefCode = referralCode.trim().toUpperCase();
+    const cleanDisplayName = displayName.trim().slice(0, 80);
+    let referredByUid = '';
+    let validRefCode = '';
+    let referrerName = 'Member';
+
+    if (cleanRefCode && cleanRefCode !== memberCode) {
+      const codeSnap = await getDoc(doc(db, 'referralCodes', cleanRefCode));
+      if (codeSnap.exists()) {
+        const codeData = codeSnap.data() as { uid: string; ownerName?: string };
+        if (codeData.uid && codeData.uid !== user.uid) {
+          referredByUid = codeData.uid;
+          validRefCode = cleanRefCode;
+          referrerName = (codeData.ownerName || 'Member').slice(0, 80);
+        }
+      }
+    }
+
+    const signupTxId = `tx_signup_${user.uid}`;
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'users', user.uid), {
+      uid: user.uid,
+      memberCode,
+      displayName: cleanDisplayName,
+      email: user.email,
+      phone,
+      preferredMethod: '',
+      preferredNumber: '',
+      referredByUid,
+      referredByCode: validRefCode,
+      referralEarned: 0,
+      balance: 50,
+      totalEarned: 50,
+      totalWithdrawn: 0,
+      completedTasksCount: 0,
+      hasActiveWithdrawal: false,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'transactions', signupTxId), {
+      userId: user.uid,
+      userName: cleanDisplayName,
+      type: 'signup_bonus',
+      title: 'অ্যাকাউন্ট খোলার বোনাস',
+      amount: 50,
+      direction: 'credit',
+      referenceId: user.uid,
+      status: 'completed',
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'referralCodes', memberCode), {
+      code: memberCode,
+      uid: user.uid,
+      ownerName: cleanDisplayName,
+      createdAt: serverTimestamp(),
+    });
+
+    if (referredByUid && validRefCode) {
+      const refSignupTxId = `tx_ref_signup_${user.uid}`;
+
+      batch.set(doc(db, 'referrals', user.uid), {
+        referrerUid: referredByUid,
+        referrerCode: validRefCode,
+        referredUid: user.uid,
+        referredName: cleanDisplayName,
+        commissionRate: 20,
+        totalCommissionPaid: 3,
+        lastCommissionRef: refSignupTxId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'transactions', refSignupTxId), {
+        userId: referredByUid,
+        userName: referrerName,
+        type: 'referral_signup_bonus',
+        title: `রেফার বোনাস (৳3): ${cleanDisplayName}`.slice(0, 160),
+        amount: 3,
+        direction: 'credit',
+        referenceId: user.uid,
+        status: 'completed',
+        createdAt: serverTimestamp(),
+      });
+
+      batch.update(doc(db, 'users', referredByUid), {
+        balance: increment(3),
+        totalEarned: increment(3),
+        referralEarned: increment(3),
+        lastCommissionRef: refSignupTxId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    sessionStorage.removeItem('smart_earning_ref');
+  };
+
+  const mapAuthErrorMessage = (err: unknown, context: 'signup' | 'login'): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    const msg = err instanceof Error ? err.message : '';
+
+    if (code === 'auth/email-already-in-use' || msg.includes('email-already-in-use')) {
+      return tx(
+        'এই ফোন নম্বর বা ইউজারনেম দিয়ে আগেই অ্যাকাউন্ট খোলা হয়েছে। অনুগ্রহ করে লগইন করুন অথবা অন্য নাম/নম্বর দিন।',
+        'An account with this phone number or username already exists. Please sign in or use another.',
+      );
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      msg.includes('invalid-credential')
+    ) {
+      return tx(
+        'ফোন নম্বর/ইউজারনেম অথবা পাসওয়ার্ড সঠিক নয়।',
+        'Invalid phone number/username or password.',
+      );
+    }
+    if (code === 'auth/weak-password' || msg.includes('weak-password')) {
+      return tx(
+        'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+        'Password must be at least 6 characters.',
+      );
+    }
+    if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+      return tx(
+        'Firebase Console থেকে Email/Password লগইন চালু করা হয়নি। Authentication → Sign-in method থেকে Email/Password চালু করুন।',
+        'Email/Password sign-in is not enabled in Firebase Console yet. Enable it under Authentication → Sign-in method.',
+      );
+    }
+    if (code === 'auth/too-many-requests' || msg.includes('too-many-requests')) {
+      return tx(
+        'অনেকবার চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।',
+        'Too many attempts. Please try again in a few minutes.',
+      );
+    }
+    return context === 'signup'
+      ? tx(
+          'অ্যাকাউন্ট তৈরি করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+          'Could not create account. Please try again.',
+        )
+      : tx(
+          'লগইন করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+          'Unable to sign in. Please try again.',
+        );
+  };
+
+  const handlePasswordSignUp = async ({
+    displayName,
+    credentialInput,
+    password,
+    referralCode,
+  }: PasswordSignUpPayload) => {
+    const parsed = parseMemberCredential(credentialInput, false);
+    if (!parsed.ok) return;
+
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, parsed.authEmail, password);
+      try {
+        await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 80) });
+      } catch {
+        // non-blocking display name sync
+      }
+      await createMemberAccountRecords(cred.user, displayName, parsed.phone, referralCode);
+    } catch (err) {
+      setAuthError(mapAuthErrorMessage(err, 'signup'));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handlePasswordLogin = async (credentialInput: string, password: string) => {
+    const parsed = parseMemberCredential(credentialInput, true);
+    if (!parsed.ok) return;
+
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithEmailAndPassword(auth, parsed.authEmail, password);
+    } catch (err) {
+      setAuthError(mapAuthErrorMessage(err, 'login'));
     } finally {
       setAuthLoading(false);
     }
@@ -331,107 +564,8 @@ function SmartEarningApp() {
     setAuthError(null);
     setAuthLoading(true);
 
-    const memberCode = `SE-${firebaseUser.uid.slice(0, 6).toUpperCase()}`;
-    const cleanRefCode = referralCode.trim().toUpperCase();
-    const cleanDisplayName = displayName.trim().slice(0, 80);
-    let referredByUid = '';
-    let validRefCode = '';
-    let referrerName = 'Member';
-
     try {
-      if (cleanRefCode && cleanRefCode !== memberCode) {
-        const codeSnap = await getDoc(doc(db, 'referralCodes', cleanRefCode));
-        if (codeSnap.exists()) {
-          const codeData = codeSnap.data() as { uid: string; ownerName?: string };
-          if (codeData.uid && codeData.uid !== firebaseUser.uid) {
-            referredByUid = codeData.uid;
-            validRefCode = cleanRefCode;
-            referrerName = (codeData.ownerName || 'Member').slice(0, 80);
-          }
-        }
-      }
-
-      const signupTxId = `tx_signup_${firebaseUser.uid}`;
-      const batch = writeBatch(db);
-
-      batch.set(doc(db, 'users', firebaseUser.uid), {
-        uid: firebaseUser.uid,
-        memberCode,
-        displayName: cleanDisplayName,
-        email: firebaseUser.email,
-        phone,
-        preferredMethod: '',
-        preferredNumber: '',
-        referredByUid,
-        referredByCode: validRefCode,
-        referralEarned: 0,
-        balance: 50,
-        totalEarned: 50,
-        totalWithdrawn: 0,
-        completedTasksCount: 0,
-        hasActiveWithdrawal: false,
-        status: 'active',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'transactions', signupTxId), {
-        userId: firebaseUser.uid,
-        userName: cleanDisplayName,
-        type: 'signup_bonus',
-        title: 'অ্যাকাউন্ট খোলার বোনাস',
-        amount: 50,
-        direction: 'credit',
-        referenceId: firebaseUser.uid,
-        status: 'completed',
-        createdAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'referralCodes', memberCode), {
-        code: memberCode,
-        uid: firebaseUser.uid,
-        ownerName: cleanDisplayName,
-        createdAt: serverTimestamp(),
-      });
-
-      if (referredByUid && validRefCode) {
-        const refSignupTxId = `tx_ref_signup_${firebaseUser.uid}`;
-
-        batch.set(doc(db, 'referrals', firebaseUser.uid), {
-          referrerUid: referredByUid,
-          referrerCode: validRefCode,
-          referredUid: firebaseUser.uid,
-          referredName: cleanDisplayName,
-          commissionRate: 20,
-          totalCommissionPaid: 3,
-          lastCommissionRef: refSignupTxId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        batch.set(doc(db, 'transactions', refSignupTxId), {
-          userId: referredByUid,
-          userName: referrerName,
-          type: 'referral_signup_bonus',
-          title: `রেফার বোনাস (৳3): ${cleanDisplayName}`.slice(0, 160),
-          amount: 3,
-          direction: 'credit',
-          referenceId: firebaseUser.uid,
-          status: 'completed',
-          createdAt: serverTimestamp(),
-        });
-
-        batch.update(doc(db, 'users', referredByUid), {
-          balance: increment(3),
-          totalEarned: increment(3),
-          referralEarned: increment(3),
-          lastCommissionRef: refSignupTxId,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-      sessionStorage.removeItem('smart_earning_ref');
+      await createMemberAccountRecords(firebaseUser, displayName, phone, referralCode);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
     } finally {
@@ -452,7 +586,7 @@ function SmartEarningApp() {
   const clearInitialTask = useCallback(() => setOpenTaskId(null), []);
   const clearInitialAd = useCallback(() => setOpenAdId(null), []);
 
-  if (!authReady || (firebaseUser && !profileChecked)) {
+  if (!authReady || (firebaseUser && !profileChecked) || (firebaseUser && authLoading && !profile)) {
     return (
       <div className="min-h-screen bg-white text-slate-900 flex items-center justify-center p-6">
         <div className="text-center space-y-2">
@@ -474,6 +608,8 @@ function SmartEarningApp() {
         defaultReferralCode={pendingRefCode}
         loading={authLoading}
         error={authError}
+        onPasswordSignUp={handlePasswordSignUp}
+        onPasswordLogin={handlePasswordLogin}
         onGoogleLogin={handleGoogleLogin}
         onCompleteOnboarding={handleCompleteOnboarding}
         onLogout={handleLogout}
@@ -481,7 +617,7 @@ function SmartEarningApp() {
     );
   }
 
-  if (!firebaseUser.emailVerified) {
+  if (!firebaseUser.emailVerified && !isSyntheticMemberEmail(firebaseUser.email)) {
     return (
       <div className="min-h-screen bg-white text-slate-900 flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
@@ -515,6 +651,8 @@ function SmartEarningApp() {
         defaultReferralCode={pendingRefCode}
         loading={authLoading}
         error={authError}
+        onPasswordSignUp={handlePasswordSignUp}
+        onPasswordLogin={handlePasswordLogin}
         onGoogleLogin={handleGoogleLogin}
         onCompleteOnboarding={handleCompleteOnboarding}
         onLogout={handleLogout}

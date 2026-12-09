@@ -31,6 +31,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBDT, formatDateBn, formatDateTimeBn, GENERATED_ASSETS } from '../lib/format';
+import { formatMemberAccount } from '../lib/authHelpers';
 import { getAdTypeLabel, getTaskCategoryLabel, useLanguage } from '../lib/i18n';
 import { AD_DURATION_SECONDS, TASK_DURATION_SECONDS } from '../lib/rewards';
 
@@ -1278,7 +1279,7 @@ export function AdminPanel({ adminUid, tasks, ads, settings }: AdminPanelProps) 
                 <tr key={m.uid} className="hover:bg-slate-50">
                   <td className="py-3.5 px-4">
                     <div className="font-semibold text-slate-900">{m.displayName}</div>
-                    <div className="text-slate-500">{m.email}</div>
+                    <div className="text-slate-500">{formatMemberAccount(m.email, m.phone)}</div>
                   </td>
                   <td className="py-3.5 px-4 font-mono-num text-[#064E3B] font-semibold">{m.memberCode}</td>
                   <td className="py-3.5 px-4 text-slate-600">{formatDateBn(m.createdAt, lang)}</td>

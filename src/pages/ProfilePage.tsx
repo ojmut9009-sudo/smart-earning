@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBDT, formatDateBn, formatDateTimeBn } from '../lib/format';
+import { formatMemberAccount } from '../lib/authHelpers';
 import { useLanguage } from '../lib/i18n';
 
 interface ProfilePageProps {
@@ -190,7 +191,7 @@ export function ProfilePage({
               </span>
             </div>
             <div>
-              {tx('ইমেইল:', 'Email:')} {profile.email}
+              {tx('অ্যাকাউন্ট:', 'Account:')} {formatMemberAccount(profile.email, profile.phone)}
             </div>
             <div>
               {tx('অ্যাকাউন্ট তৈরির তারিখ:', 'Joined:')} {formatDateBn(profile.createdAt, lang)}
