@@ -58,6 +58,10 @@ export function AuthGate({
   const [referralCode, setReferralCode] = useState(defaultReferralCode);
 
   const [formError, setFormError] = useState<string | null>(null);
+  const isAdminRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/admin' ||
+      new URLSearchParams(window.location.search).get('admin') === '1');
 
   const switchTab = (next: 'signup' | 'signin') => {
     setAuthTab(next);
@@ -442,7 +446,7 @@ export function AuthGate({
                 </form>
               )}
 
-              {/* Benefits + Secondary Google Option (useful for Admin) */}
+              {/* Benefits Summary */}
               <div className="pt-4 border-t border-slate-100 space-y-3">
                 <div className="space-y-1 text-xs text-slate-600 leading-relaxed">
                   <p>
@@ -461,14 +465,16 @@ export function AuthGate({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void onGoogleLogin()}
-                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 hover:text-slate-900 font-medium text-xs transition-colors cursor-pointer"
-                >
-                  {tx('Google দিয়ে লগইন (অ্যাডমিন / আগের সদস্য)', 'Continue with Google (Admin / Existing)')}
-                </button>
+                {isAdminRoute ? (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void onGoogleLogin()}
+                    className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 hover:text-slate-900 font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    {tx('Google দিয়ে লগইন করুন', 'Continue with Google')}
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : (
