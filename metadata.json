@@ -1,0 +1,6 @@
+{
+  "name": "SMART EARNING",
+  "description": "আধুনিক, নিরাপদ ও পেশাদার অনলাইন টাস্ক এবং বিজ্ঞাপনভিত্তিক আয়ের প্ল্যাটফর্ম।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,758 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ojmut909@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll([
+        'uid', 'memberCode', 'displayName', 'email', 'phone',
+        'preferredMethod', 'preferredNumber', 'balance', 'totalEarned',
+        'totalWithdrawn', 'completedTasksCount', 'hasActiveWithdrawal',
+        'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'memberCode', 'displayName', 'email', 'phone',
+        'preferredMethod', 'preferredNumber', 'referredByUid',
+        'referredByCode', 'referralEarned', 'lastClaimId', 'lastCommissionRef',
+        'balance', 'totalEarned', 'totalWithdrawn', 'completedTasksCount',
+        'hasActiveWithdrawal', 'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.memberCode is string && data.memberCode.size() >= 4 && data.memberCode.size() <= 32
+      && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.phone is string && data.phone.size() <= 20
+      && data.preferredMethod in ['', 'bkash', 'nagad']
+      && data.preferredNumber is string && data.preferredNumber.size() <= 20
+      && (!('referredByUid' in data) || (data.referredByUid is string && data.referredByUid.size() <= 128))
+      && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 32))
+      && (!('referralEarned' in data) || (data.referralEarned is number && data.referralEarned >= 0))
+      && (!('lastClaimId' in data) || isValidId(data.lastClaimId))
+      && (!('lastCommissionRef' in data) || isValidId(data.lastCommissionRef))
+      && data.balance is number && data.balance >= 0
+      && data.totalEarned is number && data.totalEarned >= 0
+      && data.totalWithdrawn is number && data.totalWithdrawn >= 0
+      && data.completedTasksCount is int && data.completedTasksCount >= 0
+      && data.hasActiveWithdrawal is bool
+      && data.status in ['active', 'suspended']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserCreate(data) {
+      return isValidUser(data) && data.keys().hasAll([
+        'referredByUid', 'referredByCode', 'referralEarned'
+      ]);
+    }
+
+    function isValidReferralCode(data) {
+      return data.keys().hasAll(['code', 'uid', 'ownerName', 'createdAt'])
+        && data.keys().hasOnly(['code', 'uid', 'ownerName', 'createdAt'])
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
+        && isValidId(data.uid)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll([
+        'referrerUid', 'referrerCode', 'referredUid', 'referredName',
+        'commissionRate', 'totalCommissionPaid', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'referrerUid', 'referrerCode', 'referredUid', 'referredName',
+        'commissionRate', 'totalCommissionPaid', 'lastCommissionRef', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.referrerUid)
+      && data.referrerCode is string && data.referrerCode.size() >= 4 && data.referrerCode.size() <= 32
+      && isValidId(data.referredUid)
+      && data.referredName is string && data.referredName.size() >= 1 && data.referredName.size() <= 80
+      && data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 50
+      && data.totalCommissionPaid is number && data.totalCommissionPaid >= 0
+      && (!('lastCommissionRef' in data) || isValidId(data.lastCommissionRef))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'email', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.addedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+        'title', 'category', 'imageUrl', 'description', 'rules',
+        'targetUrl', 'reward', 'estimatedMinutes', 'isActive',
+        'createdBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'title', 'category', 'imageUrl', 'description', 'rules',
+        'targetUrl', 'reward', 'estimatedMinutes', 'isActive', 'isDemo',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+      && data.category in ['telegram', 'website_visit', 'survey', 'data_entry', 'app_testing', 'article_reading', 'sponsored_content', 'other']
+      && data.imageUrl is string && data.imageUrl.size() <= 500
+      && data.description is string && data.description.size() >= 2 && data.description.size() <= 2000
+      && data.rules is string && data.rules.size() <= 2000
+      && data.targetUrl is string && data.targetUrl.size() <= 500
+      && data.reward is number && data.reward > 0 && data.reward <= 50000
+      && data.estimatedMinutes is int && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 180
+      && data.isActive is bool
+      && (!('isDemo' in data) || data.isDemo is bool)
+      && isValidId(data.createdBy)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAd(data) {
+      return data.keys().hasAll([
+        'title', 'adType', 'mediaUrl', 'targetUrl', 'content', 'rules',
+        'verificationQuestion', 'verificationAnswer', 'requiredSeconds',
+        'reward', 'isActive', 'createdBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'title', 'adType', 'mediaUrl', 'targetUrl', 'content', 'rules',
+        'verificationQuestion', 'verificationAnswer', 'requiredSeconds',
+        'reward', 'isActive', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+      && data.adType in ['image_ad', 'banner_ad', 'video_ad', 'text_ad', 'sponsored_ad']
+      && data.mediaUrl is string && data.mediaUrl.size() <= 500
+      && data.targetUrl is string && data.targetUrl.size() <= 500
+      && data.content is string && data.content.size() >= 2 && data.content.size() <= 2000
+      && data.rules is string && data.rules.size() <= 1500
+      && data.verificationQuestion is string && data.verificationQuestion.size() <= 300
+      && data.verificationAnswer is string && data.verificationAnswer.size() <= 120
+      && data.requiredSeconds is int && data.requiredSeconds >= 5 && data.requiredSeconds <= 300
+      && data.reward is number && data.reward > 0 && data.reward <= 10000
+      && data.isActive is bool
+      && (!('isDemo' in data) || data.isDemo is bool)
+      && isValidId(data.createdBy)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskSubmission(data) {
+      return data.keys().hasAll([
+        'userId', 'userEmail', 'userName', 'taskId', 'taskTitle',
+        'reward', 'proofText', 'proofUrl', 'status', 'adminNote',
+        'reviewedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userEmail', 'userName', 'taskId', 'taskTitle',
+        'reward', 'proofText', 'proofUrl', 'status', 'adminNote',
+        'reviewedBy', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && isValidId(data.taskId)
+      && data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 140
+      && data.reward is number && data.reward > 0
+      && data.proofText is string && data.proofText.size() >= 1 && data.proofText.size() <= 1500
+      && data.proofUrl is string && data.proofUrl.size() <= 500
+      && data.status in ['pending', 'approved', 'rejected']
+      && data.adminNote is string && data.adminNote.size() <= 500
+      && data.reviewedBy is string && data.reviewedBy.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdClaim(data) {
+      return data.keys().hasAll([
+        'userId', 'userEmail', 'userName', 'adId', 'adTitle', 'adType',
+        'reward', 'watchedSeconds', 'answerText', 'status', 'adminNote',
+        'reviewedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userEmail', 'userName', 'adId', 'adTitle', 'adType',
+        'reward', 'watchedSeconds', 'answerText', 'status', 'adminNote',
+        'reviewedBy', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && isValidId(data.adId)
+      && data.adTitle is string && data.adTitle.size() >= 1 && data.adTitle.size() <= 140
+      && data.adType in ['image_ad', 'banner_ad', 'video_ad', 'text_ad', 'sponsored_ad']
+      && data.reward is number && data.reward > 0
+      && data.watchedSeconds is int && data.watchedSeconds >= 5
+      && data.answerText is string && data.answerText.size() <= 200
+      && data.status in ['pending', 'approved', 'rejected']
+      && data.adminNote is string && data.adminNote.size() <= 500
+      && data.reviewedBy is string && data.reviewedBy.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll([
+        'userId', 'userName', 'userEmail', 'method', 'accountNumber',
+        'amount', 'status', 'paymentReference', 'adminNote', 'processedBy',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userName', 'userEmail', 'method', 'accountNumber',
+        'amount', 'status', 'paymentReference', 'adminNote', 'processedBy',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+      && data.method in ['bkash', 'nagad']
+      && data.accountNumber is string && data.accountNumber.size() == 11 && data.accountNumber.matches('^01[3-9][0-9]{8}$')
+      && data.amount is number && data.amount > 0
+      && data.status in ['Pending', 'Processing', 'Paid', 'Rejected']
+      && data.paymentReference is string && data.paymentReference.size() <= 120
+      && data.adminNote is string && data.adminNote.size() <= 500
+      && data.processedBy is string && data.processedBy.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+        'userId', 'userName', 'type', 'title', 'amount',
+        'direction', 'referenceId', 'status', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userName', 'type', 'title', 'amount',
+        'direction', 'referenceId', 'status', 'createdAt'
+      ])
+      && isValidId(data.userId)
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && data.type in ['task_reward', 'ad_reward', 'referral_commission', 'signup_bonus', 'referral_signup_bonus', 'withdrawal_paid']
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+      && data.amount is number && data.amount > 0
+      && data.direction in ['credit', 'debit']
+      && data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 160
+      && data.status == 'completed'
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+        'userId', 'userName', 'userEmail', 'subject', 'message',
+        'status', 'adminReply', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'userId', 'userName', 'userEmail', 'subject', 'message',
+        'status', 'adminReply', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+      && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+      && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 140
+      && data.message is string && data.message.size() >= 5 && data.message.size() <= 2000
+      && data.status in ['open', 'replied', 'closed']
+      && data.adminReply is string && data.adminReply.size() <= 2000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+        'minWithdraw', 'referralCommissionPercent', 'bkashEnabled', 'nagadEnabled',
+        'announcement', 'supportEmail', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'minWithdraw', 'referralCommissionPercent', 'bkashEnabled', 'nagadEnabled',
+        'announcement', 'supportEmail', 'updatedAt'
+      ])
+      && data.minWithdraw is number && data.minWithdraw >= 10 && data.minWithdraw <= 50000
+      && data.referralCommissionPercent is number && data.referralCommissionPercent >= 0 && data.referralCommissionPercent <= 50
+      && data.bkashEnabled is bool
+      && data.nagadEnabled is bool
+      && data.announcement is string && data.announcement.size() <= 500
+      && data.supportEmail is string && data.supportEmail.size() <= 160
+      && data.updatedAt is timestamp;
+    }
+
+    function maxCommissionRate() {
+      return !exists(/databases/$(database)/documents/settings/platform)
+        ? 20
+        : get(/databases/$(database)/documents/settings/platform).data.referralCommissionPercent;
+    }
+
+    // --- Collection Rules ---
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Users (PII isolated to Owner and Admin; balance changes strictly locked to verified claims/admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserCreate(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().referredByUid != request.auth.uid
+        && incoming().referralEarned == 0
+        && incoming().balance == 50
+        && incoming().totalEarned == 50
+        && incoming().totalWithdrawn == 0
+        && incoming().completedTasksCount == 0
+        && incoming().hasActiveWithdrawal == false
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/transactions/('tx_signup_' + userId))
+        && existsAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId))
+        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.userId == userId
+        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.type == 'signup_bonus'
+        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.amount == 50
+        && (incoming().referredByUid == '' ? incoming().referredByCode == '' : existsAfter(/databases/$(database)/documents/referrals/$(userId)));
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().memberCode == existing().memberCode
+        && (!('referredByUid' in existing()) ? !('referredByUid' in incoming()) : incoming().referredByUid == existing().referredByUid)
+        && (!('referredByCode' in existing()) ? !('referredByCode' in incoming()) : incoming().referredByCode == existing().referredByCode)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin adjustment/approval/payout
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'balance', 'totalEarned', 'totalWithdrawn', 'referralEarned',
+            'completedTasksCount', 'hasActiveWithdrawal', 'status', 'updatedAt'
+          ])) ||
+          // Action 2: Active owner actions (profile, withdrawal lock, auto task claim, auto ad claim)
+          (isOwner(userId) && existing().status == 'active' && (
+            // 2a: Profile update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'preferredMethod', 'preferredNumber', 'updatedAt'
+            ]) ||
+            // 2b: Withdrawal lock
+            (existing().hasActiveWithdrawal == false
+              && incoming().hasActiveWithdrawal == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['hasActiveWithdrawal', 'updatedAt'])) ||
+            // 2c: Atomic Task Auto-Claim (10s)
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+              'balance', 'totalEarned', 'completedTasksCount', 'lastClaimId', 'updatedAt'
+            ])
+              && 'lastClaimId' in incoming()
+              && !exists(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId))
+              && existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId))
+              && getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId)).data.userId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId)).data.status == 'approved'
+              && incoming().balance == existing().balance + getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId)).data.reward
+              && incoming().totalEarned == existing().totalEarned + getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().lastClaimId)).data.reward
+              && incoming().completedTasksCount == existing().completedTasksCount + 1) ||
+            // 2d: Atomic Ad Auto-Claim (15s)
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+              'balance', 'totalEarned', 'lastClaimId', 'updatedAt'
+            ])
+              && 'lastClaimId' in incoming()
+              && !exists(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId))
+              && existsAfter(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId))
+              && getAfter(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId)).data.userId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId)).data.status == 'approved'
+              && incoming().balance == existing().balance + getAfter(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId)).data.reward
+              && incoming().totalEarned == existing().totalEarned + getAfter(/databases/$(database)/documents/adClaims/$(incoming().lastClaimId)).data.reward)
+          )) ||
+          // Action 3a: Referred active member atomically crediting referrer 20% work commission
+          (userId != request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredByUid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'balance', 'totalEarned', 'referralEarned', 'lastCommissionRef', 'updatedAt'
+            ])
+            && 'lastCommissionRef' in incoming()
+            && !exists(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.userId == userId
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.type == 'referral_commission'
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.direction == 'credit'
+            && incoming().balance == existing().balance + getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount
+            && incoming().totalEarned == existing().totalEarned + getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount
+            && incoming().referralEarned == (('referralEarned' in existing() ? existing().referralEarned : 0) + getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount)) ||
+          // Action 3b: New referred member atomically crediting referrer 3 BDT signup bonus
+          (userId != request.auth.uid
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredByUid == userId
+            && !exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'balance', 'totalEarned', 'referralEarned', 'lastCommissionRef', 'updatedAt'
+            ])
+            && 'lastCommissionRef' in incoming()
+            && incoming().lastCommissionRef == ('tx_ref_signup_' + request.auth.uid)
+            && !exists(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.userId == userId
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.type == 'referral_signup_bonus'
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount == 3
+            && incoming().balance == existing().balance + 3
+            && incoming().totalEarned == existing().totalEarned + 3
+            && incoming().referralEarned == (('referralEarned' in existing() ? existing().referralEarned : 0) + 3))
+        );
+    }
+
+    // Referral Codes (No PII; single-get lookup only)
+    match /referralCodes/{code} {
+      allow get: if isVerifiedUser() && isValidId(code);
+      allow create: if isVerifiedUser()
+        && isValidId(code)
+        && isValidReferralCode(incoming())
+        && incoming().code == code
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+    }
+
+    // Referrals (One doc per referred member; Admin or referred member on verified claim updates totalCommissionPaid)
+    match /referrals/{referredUid} {
+      allow get: if isVerifiedUser() && isValidId(referredUid) && (
+        existing().referrerUid == request.auth.uid ||
+        existing().referredUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (resource.data.referrerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(referredUid)
+        && referredUid == request.auth.uid
+        && isValidReferral(incoming())
+        && incoming().referredUid == request.auth.uid
+        && incoming().referrerUid != request.auth.uid
+        && incoming().totalCommissionPaid == 3
+        && 'lastCommissionRef' in incoming()
+        && incoming().lastCommissionRef == ('tx_ref_signup_' + referredUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/referralCodes/$(incoming().referrerCode))
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().referrerCode)).data.uid == incoming().referrerUid
+        && !exists(/databases/$(database)/documents/users/$(referredUid))
+        && existsAfter(/databases/$(database)/documents/users/$(referredUid))
+        && !exists(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+        && existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+        && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.userId == incoming().referrerUid
+        && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.type == 'referral_signup_bonus'
+        && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount == 3
+        && getAfter(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.lastCommissionRef == incoming().lastCommissionRef;
+      allow update: if isVerifiedUser()
+        && isValidId(referredUid)
+        && isValidReferral(incoming())
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().referredUid == existing().referredUid
+        && incoming().referrerCode == existing().referrerCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalCommissionPaid', 'lastCommissionRef', 'updatedAt'])
+        && (
+          isAdmin() ||
+          (referredUid == request.auth.uid
+            && 'lastCommissionRef' in incoming()
+            && !exists(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef))
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.type == 'referral_commission'
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.userId == existing().referrerUid
+            && incoming().totalCommissionPaid == existing().totalCommissionPaid + getAfter(/databases/$(database)/documents/transactions/$(incoming().lastCommissionRef)).data.amount)
+        );
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == userId
+        && incoming().addedAt == request.time;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isVerifiedUser() && isValidId(taskId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    match /ads/{adId} {
+      allow get: if isVerifiedUser() && isValidId(adId);
+      allow list: if isVerifiedUser();
+      allow create: if isAdmin()
+        && isValidId(adId)
+        && isValidAd(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(adId)
+        && isValidAd(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(adId);
+    }
+
+    match /taskSubmissions/{submissionId} {
+      allow get: if isVerifiedUser() && isValidId(submissionId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidTaskSubmission(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && submissionId == (request.auth.uid + '_' + incoming().taskId)
+        && incoming().status == 'approved'
+        && incoming().adminNote == ''
+        && incoming().reviewedBy == 'auto'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/tasks/$(incoming().taskId))
+        && get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.isActive == true
+        && incoming().reward == get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.reward
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastClaimId == submissionId
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance + incoming().reward;
+      allow update: if isAdmin()
+        && isValidId(submissionId)
+        && isValidTaskSubmission(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().userId == existing().userId
+        && incoming().taskId == existing().taskId
+        && incoming().reward == existing().reward
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'updatedAt']);
+    }
+
+    match /adClaims/{claimId} {
+      allow get: if isVerifiedUser() && isValidId(claimId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(claimId)
+        && isValidAdClaim(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && claimId == (request.auth.uid + '_' + incoming().adId)
+        && incoming().status == 'approved'
+        && incoming().adminNote == ''
+        && incoming().reviewedBy == 'auto'
+        && incoming().watchedSeconds >= 15
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/ads/$(incoming().adId))
+        && get(/databases/$(database)/documents/ads/$(incoming().adId)).data.isActive == true
+        && incoming().reward == get(/databases/$(database)/documents/ads/$(incoming().adId)).data.reward
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastClaimId == claimId
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance + incoming().reward;
+      allow update: if isAdmin()
+        && isValidId(claimId)
+        && isValidAdClaim(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().userId == existing().userId
+        && incoming().adId == existing().adId
+        && incoming().reward == existing().reward
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'updatedAt']);
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isVerifiedUser() && isValidId(withdrawalId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(withdrawalId)
+        && isValidWithdrawal(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'Pending'
+        && incoming().paymentReference == ''
+        && incoming().adminNote == ''
+        && incoming().processedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.hasActiveWithdrawal == false
+        && incoming().amount <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance
+        && (
+          !exists(/databases/$(database)/documents/settings/platform)
+            ? incoming().amount >= 50
+            : incoming().amount >= get(/databases/$(database)/documents/settings/platform).data.minWithdraw
+        )
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.hasActiveWithdrawal == true;
+      allow update: if isAdmin()
+        && isValidId(withdrawalId)
+        && isValidWithdrawal(incoming())
+        && existing().status in ['Pending', 'Processing']
+        && incoming().status in ['Processing', 'Paid', 'Rejected']
+        && incoming().userId == existing().userId
+        && incoming().amount == existing().amount
+        && incoming().method == existing().method
+        && incoming().accountNumber == existing().accountNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentReference', 'adminNote', 'processedBy', 'updatedAt'
+        ]);
+    }
+
+    match /transactions/{txId} {
+      allow get: if isVerifiedUser() && isValidId(txId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          // Member Task Reward Transaction (atomic with new TaskSubmission)
+          (incoming().userId == request.auth.uid
+            && incoming().type == 'task_reward'
+            && incoming().direction == 'credit'
+            && txId == ('tx_task_' + incoming().referenceId)
+            && !exists(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId))
+            && existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId))
+            && getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId)).data.userId == request.auth.uid
+            && incoming().amount == getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId)).data.reward) ||
+          // Member Ad Reward Transaction (atomic with new AdClaim)
+          (incoming().userId == request.auth.uid
+            && incoming().type == 'ad_reward'
+            && incoming().direction == 'credit'
+            && txId == ('tx_ad_' + incoming().referenceId)
+            && !exists(/databases/$(database)/documents/adClaims/$(incoming().referenceId))
+            && existsAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId))
+            && getAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId)).data.userId == request.auth.uid
+            && incoming().amount == getAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId)).data.reward) ||
+          // Referral Commission Transaction (atomic with new TaskSubmission or AdClaim)
+          (incoming().type == 'referral_commission'
+            && incoming().direction == 'credit'
+            && txId == ('tx_ref_' + incoming().referenceId)
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredByUid == incoming().userId
+            && incoming().userId != ''
+            && incoming().userId != request.auth.uid
+            && maxCommissionRate() > 0
+            && (
+              (!exists(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId))
+                && existsAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId))
+                && getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId)).data.userId == request.auth.uid
+                && incoming().amount > 0
+                && incoming().amount <= (getAfter(/databases/$(database)/documents/taskSubmissions/$(incoming().referenceId)).data.reward * maxCommissionRate() / 100.0) + 0.02) ||
+              (!exists(/databases/$(database)/documents/adClaims/$(incoming().referenceId))
+                && existsAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId))
+                && getAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId)).data.userId == request.auth.uid
+                && incoming().amount > 0
+                && incoming().amount <= (getAfter(/databases/$(database)/documents/adClaims/$(incoming().referenceId)).data.reward * maxCommissionRate() / 100.0) + 0.02)
+            )) ||
+          // New Member Signup Bonus Transaction (50 BDT, atomic with new User doc)
+          (incoming().userId == request.auth.uid
+            && incoming().type == 'signup_bonus'
+            && incoming().direction == 'credit'
+            && txId == ('tx_signup_' + request.auth.uid)
+            && incoming().referenceId == request.auth.uid
+            && incoming().amount == 50
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance == 50) ||
+          // Referrer Signup Bonus Transaction (3 BDT, atomic with new User & Referral doc)
+          (incoming().type == 'referral_signup_bonus'
+            && incoming().direction == 'credit'
+            && txId == ('tx_ref_signup_' + request.auth.uid)
+            && incoming().referenceId == request.auth.uid
+            && incoming().amount == 3
+            && incoming().userId != ''
+            && incoming().userId != request.auth.uid
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.referredByUid == incoming().userId
+            && !exists(/databases/$(database)/documents/referrals/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == incoming().userId
+            && getAfter(/databases/$(database)/documents/users/$(incoming().userId)).data.lastCommissionRef == txId)
+        );
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isVerifiedUser() && isValidId(ticketId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'open'
+        && incoming().adminReply == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isVerifiedUser() && isValidId(settingId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+    }
+  }
+}
