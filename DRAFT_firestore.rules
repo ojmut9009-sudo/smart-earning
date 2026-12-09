@@ -340,11 +340,11 @@ service cloud.firestore {
         && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && !exists(/databases/$(database)/documents/transactions/('tx_signup_' + userId))
-        && existsAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId))
-        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.userId == userId
-        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.type == 'signup_bonus'
-        && getAfter(/databases/$(database)/documents/transactions/('tx_signup_' + userId)).data.amount == 50
+        && !exists(/databases/$(database)/documents/transactions/$('tx_signup_' + userId))
+        && existsAfter(/databases/$(database)/documents/transactions/$('tx_signup_' + userId))
+        && getAfter(/databases/$(database)/documents/transactions/$('tx_signup_' + userId)).data.userId == userId
+        && getAfter(/databases/$(database)/documents/transactions/$('tx_signup_' + userId)).data.type == 'signup_bonus'
+        && getAfter(/databases/$(database)/documents/transactions/$('tx_signup_' + userId)).data.amount == 50
         && (incoming().referredByUid == '' ? incoming().referredByCode == '' : existsAfter(/databases/$(database)/documents/referrals/$(userId)));
       allow update: if isVerifiedUser()
         && isValidId(userId)

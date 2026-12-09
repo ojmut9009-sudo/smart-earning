@@ -564,8 +564,15 @@ function SmartEarningApp() {
     setAuthError(null);
     setAuthLoading(true);
 
+    const lowerEmail = firebaseUser.email.toLowerCase();
+    const resolvedPhone =
+      phone ||
+      (lowerEmail.startsWith('p.') && lowerEmail.endsWith('@smartearning.app')
+        ? lowerEmail.slice(2, -'@smartearning.app'.length)
+        : '');
+
     try {
-      await createMemberAccountRecords(firebaseUser, displayName, phone, referralCode);
+      await createMemberAccountRecords(firebaseUser, displayName, resolvedPhone, referralCode);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
     } finally {
