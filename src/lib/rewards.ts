@@ -5,7 +5,7 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { AdItem, PlatformSettings, TaskItem, UserProfile } from '../types';
 
 export const TASK_DURATION_SECONDS = 10;
@@ -31,21 +31,35 @@ async function resolveReferralContext(
   const commission = Math.round(reward * (rate / 100) * 100) / 100;
   if (commission <= 0) return null;
 
-  const [referrerSnap, refDocSnap] = await Promise.all([
-    getDoc(doc(db, 'users', referrerUid)),
-    getDoc(doc(db, 'referrals', profile.uid)),
-  ]);
+  try {
+    const refDocSnap = await getDoc(doc(db, 'referrals', profile.uid));
+    if (!refDocSnap.exists()) return null;
 
-  if (!referrerSnap.exists()) return null;
-  const referrerData = referrerSnap.data() as UserProfile;
+    let referrerName = 'Member';
+    if (profile.referredByCode) {
+      try {
+        const codeSnap = await getDoc(doc(db, 'referralCodes', profile.referredByCode));
+        if (codeSnap.exists()) {
+          const codeData = codeSnap.data() as { ownerName?: string };
+          if (codeData.ownerName) {
+            referrerName = codeData.ownerName.slice(0, 80);
+          }
+        }
+      } catch {
+        // Fallback to default referrerName
+      }
+    }
 
-  return {
-    referrerUid,
-    referrerName: (referrerData.displayName || 'Member').slice(0, 80),
-    commission,
-    rate,
-    hasReferralDoc: refDocSnap.exists(),
-  };
+    return {
+      referrerUid,
+      referrerName,
+      commission,
+      rate,
+      hasReferralDoc: true,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function claimTaskReward({
@@ -63,12 +77,13 @@ export async function claimTaskReward({
   const txId = `tx_task_${claimId}`;
   const refCtx = await resolveReferralContext(profile, task.reward, settings);
   const safeProof = (proofText || 'Telegram Joined (10s)').trim().slice(0, 1500) || 'Telegram Joined (10s)';
+  const userEmail = auth.currentUser?.email || profile.email;
 
   const batch = writeBatch(db);
 
   batch.set(doc(db, 'taskSubmissions', claimId), {
     userId: profile.uid,
-    userEmail: profile.email,
+    userEmail,
     userName: (profile.displayName || 'Member').slice(0, 80),
     taskId: task.id,
     taskTitle: task.title.slice(0, 140),
@@ -151,12 +166,13 @@ export async function claimAdReward({
   const txId = `tx_ad_${claimId}`;
   const safeSeconds = Math.max(AD_DURATION_SECONDS, Math.floor(watchedSeconds));
   const refCtx = await resolveReferralContext(profile, ad.reward, settings);
+  const userEmail = auth.currentUser?.email || profile.email;
 
   const batch = writeBatch(db);
 
   batch.set(doc(db, 'adClaims', claimId), {
     userId: profile.uid,
-    userEmail: profile.email,
+    userEmail,
     userName: (profile.displayName || 'Member').slice(0, 80),
     adId: ad.id,
     adTitle: ad.title.slice(0, 140),

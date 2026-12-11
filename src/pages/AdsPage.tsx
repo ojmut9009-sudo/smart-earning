@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Clock, ExternalLink, PauseCircle, PlayCircle, X } from 'lucide-react';
 import { AdClaim, AdItem, PlatformSettings, UserProfile } from '../types';
-import { handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatBDT, formatDateTimeBn, sanitizeExternalUrl } from '../lib/format';
 import { getAdTypeLabel, useLanguage } from '../lib/i18n';
 import { AD_DURATION_SECONDS, claimAdReward } from '../lib/rewards';
@@ -122,7 +121,13 @@ export function AdsPage({
         );
       } catch (error) {
         autoClaimedIdRef.current = null;
-        handleFirestoreError(error, OperationType.WRITE, `adClaims/${profile.uid}_${ad.id}`);
+        console.error('Ad claim failed:', error);
+        setErrorMsg(
+          tx(
+            'পুরস্কার যোগ করতে সাময়িক সমস্যা হয়েছে। অনুগ্রহ করে "আবার চেষ্টা করুন" বাটনে চাপ দিন।',
+            'Could not credit reward right now. Please tap Retry.',
+          ),
+        );
       } finally {
         setSubmitting(false);
       }
